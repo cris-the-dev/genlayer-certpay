@@ -8,7 +8,8 @@ const gl = readFileSync(new URL("./gl.js", import.meta.url), "utf8");
 const pick = (name) => gl.slice(gl.indexOf(`export const ${name} =`), gl.indexOf("\n};\n", gl.indexOf(`export const ${name} =`)) + 3).replace("export ", "");
 const { gen, toWei } = new Function(`${pick("gen")}\n${pick("toWei")}\nreturn { gen, toWei };`)();
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const make = new Function("esc", "gen", "B", "me", `const when = (t) => String(t); ${body}; return { actions, ruling };`);
+const line = (name) => js.match(new RegExp(`const ${name} = .*;`))[0];
+const make = new Function("esc", "gen", "B", "me", `const when = (t) => String(t); ${line("shown")} ${body}; return { actions, ruling };`);
 const DUE = 2000, P = 10n ** 15n;
 const of = { id: 0, status: "OPEN", answer: "", issued: "", quote: "", reason: "", page_hash: "", bonus: P, deadline: DUE };
 const run = (me, o = {}, now = 10, recov = 0n) => make(esc, gen, BigInt, me).actions({ ...of, ...o }, recov, now);
@@ -22,4 +23,6 @@ check("recover only with a failed transfer", has(run("0xX", {}, 10, 5n), "recove
 const r = make(esc, gen, BigInt, "0xX").ruling;
 check("ruling: paid shows the issue date and escaped quote", ((h) => h.includes("issued 2026-12-07") && h.includes("&lt;b&gt;") && !h.includes("<b>Ana"))(r({ ...of, status: "PAID", answer: "valid", issued: "2026-12-07", quote: "<b>Ana", page_hash: "ab" })));
 check("ruling: refund names the answer; pending shows the last reason", r({ ...of, status: "REFUNDED", answer: "revoked", quote: "revoked", page_hash: "ab" }).includes("revoked: refunded") && r({ ...of, reason: "exam booked" }).includes("exam booked") && r(of) === "");
+const paid = { ...of, status: "PAID", answer: "valid", issued: "2026-12-07", quote: "x", page_hash: "ab" };
+check("ruling: delivered only once the payout settles DELIVERED", r(paid, { status: "DELIVERED" }).includes("Delivered to the earner") && r(paid, { status: "FAILED" }).includes("the earner can recover it") && !r(paid, { status: "FAILED" }).includes("Delivered") && r(paid, { status: "SENT" }).includes("not settled yet") && r(paid).includes("not settled yet") && r({ ...paid, status: "REFUNDED", answer: "revoked" }, { status: "FAILED" }).includes("the sponsor can recover it"));
 check("exact amounts", gen(10n ** 14n) === "0.0001" && toWei("0.009007199254740993") === 9007199254740993n);

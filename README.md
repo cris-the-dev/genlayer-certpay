@@ -95,7 +95,7 @@ transfer was executed: `DELIVERED`, or `FAILED` and recoverable by the payee wit
 
 https://certpay.cristhedev.com ([`app/`](app/)) reads finalized state and treats a write as done only when it is `FINALIZED` with `FINISHED_WITH_RETURN`
 and reading the contract back shows the change. GEN amounts use BigInt only. The claim button appears only on open offers, and budgets the transfer for both the earner and the sponsor,
-since only the reading decides who is paid. `node app/check-actions.mjs app/index.html` (CI) asserts the controls per offer state and time.
+since only the reading decides who is paid. `node app/check-actions.mjs app/index.html` (CI) asserts the controls per offer state and time. A bonus or refund reads as delivered only once its payout settles `DELIVERED`; a `FAILED` one shows as recoverable by the payee, and the delivered total counts settled payouts only.
 
 ## API
 

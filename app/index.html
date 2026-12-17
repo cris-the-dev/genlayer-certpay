@@ -37,8 +37,8 @@
 </div></section>
 
 <div class="w"><div class="stats" id="stats">
-  <div class="stat"><b>–</b><span>Offers</span></div><div class="stat"><b>–</b><span>Paid</span></div>
-  <div class="stat"><b>–</b><span>Escrowed (GEN)</span></div><div class="stat"><b>–</b><span>Bonuses paid (GEN)</span></div>
+  <div class="stat"><b>–</b><span>Offers</span></div><div class="stat"><b>–</b><span>Valid</span></div>
+  <div class="stat"><b>–</b><span>Escrowed (GEN)</span></div><div class="stat"><b>–</b><span>Bonuses delivered (GEN)</span></div>
 </div></div>
 
 <section class="sec" id="how"><div class="w">
@@ -121,27 +121,37 @@ import { contract, wireWallet, send, status, gen, toWei, esc, short, $, EXPLORER
 const ADDR = "0x03701cc61919F3da32Bd682fe1D484e2BbEFE32f";
 const db = contract(ADDR);
 const B = BigInt;
-let me = null, items = [], view = { id: null, payouts: [], pnext: 0 };
+let me = null, items = [], pays = {}, view = { id: null, payouts: [], pnext: 0 };
 const when = (ts) => ts ? new Date(ts * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC" : "–";
 const addr = (a) => `<a class="mono" href="${EXPLORER}/address/${esc(a)}">${esc(short(a))}</a>${me && a.toLowerCase() === me.toLowerCase() ? " (you)" : ""}`;
 const cls = { OPEN: "", PAID: "ok", REFUNDED: "bad" };
+const shown = (o) => o.status === "PAID" ? "valid" : o.status.toLowerCase();
 
 async function load(openId) {
   try {
     const all = [];
     for (let s = 0; s !== null; ) { const r = await db.read("get_offers", [s, 50]); all.push(...r.items); s = r.next; }
     items = all.reverse();
+    pays = await offerPayouts();
     const sum = (f) => gen(items.reduce((t, o) => t + f(o), 0n));
-    $("#stats").innerHTML = [[items.length, "Offers"], [items.filter((o) => o.status === "PAID").length, "Paid"], [sum((o) => B(o.bonus)), "Escrowed (GEN)"], [sum((o) => o.status === "PAID" ? B(o.bonus) : 0n), "Bonuses paid (GEN)"]]
+    $("#stats").innerHTML = [[items.length, "Offers"], [items.filter((o) => o.status === "PAID").length, "Valid"], [sum((o) => B(o.bonus)), "Escrowed (GEN)"], [sum((o) => o.status === "PAID" && pays[o.id]?.status === "DELIVERED" ? B(o.bonus) : 0n), "Bonuses delivered (GEN)"]]
       .map(([v, l]) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`).join("");
     $("#offers").innerHTML = items.length ? items.map((o) => `<a class="item" href="#offer-${o.id}" data-id="${o.id}">
-      <div><b>${esc(o.person)}: ${esc(o.cert)}</b><small>#${o.id} · ${o.status.toLowerCase()} · ${gen(o.bonus)} GEN</small></div></a>`).join("")
+      <div><b>${esc(o.person)}: ${esc(o.cert)}</b><small>#${o.id} · ${shown(o)} · ${gen(o.bonus)} GEN</small></div></a>`).join("")
       : `<p class="empty">No offers yet.</p>`;
     const h = location.hash.match(/^#offer-(\d+)$/), id = openId ?? (h ? Number(h[1]) : null);
     if (items.length) await open(Number.isInteger(id) && items.some((o) => o.id === id) ? id : items[0].id);
   } catch (e) {
     $("#offers").innerHTML = `<p class="empty">Could not read the contract: ${esc(e.message)}</p>`;
   }
+}
+// Offer id -> its bonus or refund payout. Money counts as delivered only once settle_payout says so; a FAILED
+// transfer leaves the payee a recoverable credit.
+// ponytail: reads every payout on each load; index by offer on-chain if payouts grow past a few thousand.
+async function offerPayouts() {
+  const out = {};
+  for (let s = 0; s !== null; ) { const r = await db.read("get_payouts", [s, 50, false]); r.items.forEach((p) => { if (p.kind !== "recover") out[p.ref] = p; }); s = r.next; }
+  return out;
 }
 async function morePayouts() { const r = await db.read("get_payouts", [view.pnext, 20, true]); view.payouts.push(...r.items); view.pnext = r.next; }
 async function open(id) {
@@ -158,10 +168,16 @@ function actions(o, recov, now) {
   return out.length ? `<div style="display:grid;gap:16px;margin-top:20px">${out.join("")}</div>` : "";
 }
 
-function ruling(o) {
+function transfer(o, p) {
+  const who = o.status === "PAID" ? "earner" : "sponsor";
+  if (p?.status === "DELIVERED") return `Delivered to the ${who}.`;
+  if (p?.status === "FAILED") return `The transfer to the ${who} failed; the ${who} can recover it.`;
+  return `The transfer to the ${who} is sent, not settled yet.`;
+}
+function ruling(o, p) {
   if (o.status === "OPEN") return o.reason ? `<div class="notice"><b>Last reading: pending</b>${esc(o.reason)}</div>` : "";
-  const head = o.status === "PAID" ? `Valid, issued ${esc(o.issued)}: bonus paid to the earner` : `${esc(o.answer || "pending")}${o.issued ? `, issued ${esc(o.issued)}` : ""}: refunded to the sponsor`;
-  return `<div class="notice"><b>${o.status.toLowerCase()}</b>${head}. ${esc(o.reason)}</div>${o.quote ? `<div class="quoted"><small>Consensus: ${esc(o.answer)} · page <span class="mono">${esc(o.page_hash.slice(0, 12))}…</span></small>“${esc(o.quote)}”</div>` : ""}`;
+  const head = o.status === "PAID" ? `Valid, issued ${esc(o.issued)}: the bonus goes to the earner` : `${esc(o.answer || "pending")}${o.issued ? `, issued ${esc(o.issued)}` : ""}: refunded to the sponsor`;
+  return `<div class="notice"><b>${shown(o)}</b>${head}. ${transfer(o, p)} ${esc(o.reason)}</div>${o.quote ? `<div class="quoted"><small>Consensus: ${esc(o.answer)} · page <span class="mono">${esc(o.page_hash.slice(0, 12))}…</span></small>“${esc(o.quote)}”</div>` : ""}`;
 }
 
 async function show() {
@@ -169,7 +185,7 @@ async function show() {
   const recov = me ? await db.read("get_recoverable", [me]) : 0;
   const el = $("#detail"), now = Math.floor(Date.now() / 1000);
   el.hidden = false;
-  el.innerHTML = `<div class="dhead"><div><small>Offer #${o.id} · opened ${when(o.at)} by ${addr(o.sponsor)}</small><h2>${esc(o.person)} <span class="tag ${cls[o.status]}">${o.status.toLowerCase()}</span></h2>
+  el.innerHTML = `<div class="dhead"><div><small>Offer #${o.id} · opened ${when(o.at)} by ${addr(o.sponsor)}</small><h2>${esc(o.person)} <span class="tag ${cls[o.status]}">${shown(o)}</span></h2>
     <p>${esc(o.cert)}, verified on <a href="${esc(o.url)}" rel="noopener nofollow">this page ↗</a> at ${esc(o.source_name || o.source)}</p></div></div>
     <div class="mini">
       <div><span>Bonus</span><b>${gen(o.bonus)} GEN</b></div>
@@ -177,7 +193,7 @@ async function show() {
       <div><span>Issued from</span><b>${when(o.at)}</b></div>
       <div><span>Deadline</span><b>${when(o.deadline)}</b></div>
     </div>
-    ${ruling(o)}
+    ${ruling(o, pays[o.id])}
     <h3>Unsettled transfers</h3>
     <p class="hint">A payment is marked delivered or failed from its own transfer result, once the paying transaction is finalized. Anyone can settle.</p>
     ${view.payouts.length ? `<div class="tbl"><table><tbody>${view.payouts.map((p) => `<tr><td class="num mut">#${p.id}</td><td>${esc(p.kind)}, ${gen(p.amount)} GEN to ${addr(p.to)}</td><td class="r">${me ? `<button class="ghost" data-act="settle_payout" data-arg="${p.id}">Settle</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
