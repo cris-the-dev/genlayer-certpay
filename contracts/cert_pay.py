@@ -20,7 +20,8 @@ and, unless pending, on the issue date the page gives, the page's SHA-256
 (recorded) and a passage of the page that decides it, which each of them finds
 in its own copy (for valid, a passage naming the person). A valid credential
 issued from the day the offer opened to its deadline pays the bonus to the person's
-address. Revoked, expired, issued to another name or for another
+address. A claim made after the deadline for a credential dated the deadline's own UTC day
+needs the issuer's time with its zone, earlier than the deadline; a date alone cannot show it. Revoked, expired, issued to another name or for another
 certification, or issued before the offer opened or after its deadline: the sponsor is refunded.
 Pending before the deadline changes nothing; pending after it refunds the
 sponsor. If the page cannot be read, nothing moves.
@@ -53,6 +54,7 @@ DAY = 86_400
 URL_RE = re.compile(r"^https://([a-z0-9.-]+\.[a-z]{2,})(/[^\s#]*)?$")
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z .'-]{1,59}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$")
 # Offer: OPEN until a claim decides it, then PAID (bonus to the person) or REFUNDED (to the sponsor).
 OPEN, PAID, REFUNDED = "OPEN", "PAID", "REFUNDED"
 ANSWERS = ("valid", "revoked", "expired", "mismatch", "pending")
@@ -101,6 +103,7 @@ class Offer:
     status: str
     answer: str  # the deciding reading
     issued: str  # issue date the page gives, YYYY-MM-DD
+    issued_at: u256  # issue time the page gives with its zone, unix seconds; 0 if it gives none
     quote: str
     reason: str
     page_hash: str  # sha-256 of the page validators decided on
@@ -330,24 +333,31 @@ name is.
 Unless "pending", put in "issued" the issue (award) date the page gives, as YYYY-MM-DD ("" if the
 page gives none), and copy into "quote" the page's passage that decides the answer, exactly as
 written (at most {MAX_QUOTE} characters); for "valid" the passage must include the person's name.
-For "pending", "issued" and "quote" are "".
+If the page also gives the issue time with its time zone or UTC offset, put it in "issued_at" as
+YYYY-MM-DDTHH:MM with the offset as written (Z for UTC, e.g. 2030-01-20T14:05+01:00); otherwise "".
+Never guess a time or a zone the page does not give.
+For "pending", "issued", "issued_at" and "quote" are "".
 Put in "reason" one short sentence saying why.
 
-Respond with ONLY JSON: {{"answer": "valid" | "revoked" | "expired" | "mismatch" | "pending", "issued": "YYYY-MM-DD", "quote": "…", "reason": "…"}}"""
+Respond with ONLY JSON: {{"answer": "valid" | "revoked" | "expired" | "mismatch" | "pending", "issued": "YYYY-MM-DD", "issued_at": "", "quote": "…", "reason": "…"}}"""
     out = gl.nondet.exec_prompt(prompt, response_format="json")
-    if not isinstance(out, dict) or out.get("answer") not in ANSWERS or not all(isinstance(out.get(k, ""), str) for k in ("issued", "quote", "reason")):
+    if not isinstance(out, dict) or out.get("answer") not in ANSWERS or not all(isinstance(out.get(k, ""), str) for k in ("issued", "issued_at", "quote", "reason")):
         raise gl.vm.UserError(f"{ERR_LLM} expected answer valid, revoked, expired, mismatch or pending")
     answer = out["answer"]
     issued = out.get("issued", "").strip() if answer != "pending" else ""
     quote = " ".join(out.get("quote", "").split())[:MAX_QUOTE] if answer != "pending" else ""
     if issued and not DATE_RE.match(issued) or answer == "valid" and not issued:
         raise gl.vm.UserError(f"{ERR_LLM} a valid credential needs its issue date as YYYY-MM-DD")
+    stamp = out.get("issued_at", "").strip() if issued else ""
+    if stamp and not (STAMP_RE.match(stamp) and stamp[:10] == issued):
+        raise gl.vm.UserError(f"{ERR_LLM} the issue time must be YYYY-MM-DDTHH:MM with its zone, on the issue date")
+    issued_at = int(datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()) if stamp else 0
     flat = _norm(page)
     if answer != "pending" and (len(quote) < 8 or _norm(quote) not in flat):
         raise gl.vm.UserError(f"{ERR_LLM} the quote is not on the page")
     if answer == "valid" and _norm(p["person"]) not in _norm(quote):
         raise gl.vm.UserError(f"{ERR_LLM} the quote does not name the person")
-    return {"answer": answer, "issued": issued, "quote": quote, "reason": " ".join(out.get("reason", "").split())[:200],
+    return {"answer": answer, "issued": issued, "issued_at": issued_at, "quote": quote, "reason": " ".join(out.get("reason", "").split())[:200],
             "hash": hashlib.sha256(body).hexdigest() if answer != "pending" else "", "page": flat}
 
 def _consensus(p: dict) -> dict:
@@ -356,7 +366,7 @@ def _consensus(p: dict) -> dict:
 
     def leader_fn() -> dict:
         r = _read(p)
-        return {k: r[k] for k in ("answer", "issued", "quote", "reason", "hash")}
+        return {k: r[k] for k in ("answer", "issued", "issued_at", "quote", "reason", "hash")}
 
     def validator_fn(res) -> bool:
         if not isinstance(res, gl.vm.Return):
@@ -368,7 +378,7 @@ def _consensus(p: dict) -> dict:
             mine = _read(p)
         except Exception:
             return False
-        if t["answer"] != mine["answer"] or t.get("issued") != mine["issued"] or t.get("hash") != mine["hash"]:
+        if t["answer"] != mine["answer"] or t.get("issued") != mine["issued"] or t.get("issued_at") != mine["issued_at"] or t.get("hash") != mine["hash"]:
             return False
         if t["answer"] == "pending":
             return t["quote"] == ""
@@ -440,7 +450,7 @@ class CertPay(gl.contract.Contract):
             raise gl.vm.UserError(f"{ERR_EXPECTED} the page already shows a credential ({r['answer']})")
         oid = len(self.offers)
         self.offers.append(Offer(id=u256(oid), sponsor=gl.message.sender_address, earner=to, person=person, cert=cert, url=url, source=source,
-                                 bonus=u256(bonus), deadline=u256(deadline), status=OPEN, answer="pending", issued="", quote="", reason=r["reason"],
+                                 bonus=u256(bonus), deadline=u256(deadline), status=OPEN, answer="pending", issued="", issued_at=u256(0), quote="", reason=r["reason"],
                                  page_hash="", payout=u256(0), resolved_at=u256(0), at=u256(now)))
         self.expected_balance = _add(self.expected_balance, bonus)
         return oid
@@ -462,10 +472,16 @@ class CertPay(gl.contract.Contract):
         earned = r["answer"] == "valid" and window[0] <= r["issued"] <= window[1]
         if r["answer"] == "valid" and not earned:
             r["reason"] = f"issued {r['issued']}, outside the offer's window {window[0]} to {window[1]}"
+        # Before the deadline a valid credential was issued before now, so before the deadline. After it,
+        # a credential dated the deadline's day may have come after the cutoff: only the issuer's time decides.
+        if earned and late and r["issued"] == window[1] and not 0 < r["issued_at"] < int(o.deadline):
+            earned = False
+            r["reason"] = (f"issued {_when(r['issued_at'])}, after the deadline {_when(int(o.deadline))}" if r["issued_at"]
+                           else f"issued on the deadline's day {window[1]} with no issue time on the page, so not shown to be before {_when(int(o.deadline))}")
         to, kind = (o.earner, "bonus") if earned else (o.sponsor, "refund")
         o.payout = u256(self._pay(to, int(o.bonus), kind, offer_id))  # pays first: nothing changes if it cannot be sent
         o.status = PAID if earned else REFUNDED
-        o.answer, o.issued, o.quote, o.reason, o.page_hash, o.resolved_at = r["answer"], r["issued"], r["quote"], r["reason"], r["hash"], u256(_now())
+        o.answer, o.issued, o.issued_at, o.quote, o.reason, o.page_hash, o.resolved_at = r["answer"], r["issued"], u256(r["issued_at"]), r["quote"], r["reason"], r["hash"], u256(_now())
         Decided(o.id, outcome=o.status.lower()).emit()
         return o.status
 
@@ -539,7 +555,7 @@ class CertPay(gl.contract.Contract):
         return {
             "id": int(o.id), "sponsor": o.sponsor.as_hex, "earner": o.earner.as_hex, "person": o.person, "cert": o.cert, "url": o.url,
             "source": o.source, "source_name": self.sources.get(o.source, ""), "bonus": int(o.bonus), "deadline": int(o.deadline),
-            "status": o.status, "answer": o.answer, "issued": o.issued, "quote": o.quote, "reason": o.reason, "page_hash": o.page_hash,
+            "status": o.status, "answer": o.answer, "issued": o.issued, "issued_at": int(o.issued_at), "quote": o.quote, "reason": o.reason, "page_hash": o.page_hash,
             "payout": int(o.payout), "resolved_at": int(o.resolved_at), "at": int(o.at),
         }
 

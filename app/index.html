@@ -105,7 +105,7 @@
   <div class="faq">
     <details><summary>Who decides the credential is valid?</summary><p>The issuer's verification page, read by GenLayer validators. Each fetches it and answers valid, revoked, expired, mismatch or pending with the issue date; a decision counts only when they agree on both and on the page's hash, and find the quoted line, naming the person, in their own copy.</p></details>
     <details><summary>What if the person already holds the certification?</summary><p>The offer is refused when it opens. If the page later shows an issue date before the offer opened, the sponsor is refunded.</p></details>
-    <details><summary>What if the exam is not done by the deadline?</summary><p>A claim after the deadline that still reads pending refunds the sponsor. A credential issued after the deadline does not count.</p></details>
+    <details><summary>What if the exam is not done by the deadline?</summary><p>A claim after the deadline that still reads pending refunds the sponsor. A credential issued after the deadline does not count; one dated the deadline's own day counts only if the issuer's page gives a time (with its zone) before the deadline.</p></details>
     <details><summary>Can the sponsor take the bonus back early?</summary><p>No. The bonus moves only on a reading of the page.</p></details>
   </div>
 </div></section>
@@ -118,7 +118,7 @@
 
 <script type="module">
 import { contract, wireWallet, send, status, gen, toWei, esc, short, $, EXPLORER, payingTx, finalizeTx } from "./gl.js";
-const ADDR = "0x03701cc61919F3da32Bd682fe1D484e2BbEFE32f";
+const ADDR = "0xAF19313D24a05F5B94CbF701C1047A2F7f07c6C5";
 const db = contract(ADDR);
 const B = BigInt;
 let me = null, items = [], pays = {}, view = { id: null, payouts: [], pnext: 0 };
@@ -176,7 +176,8 @@ function transfer(o, p) {
 }
 function ruling(o, p) {
   if (o.status === "OPEN") return o.reason ? `<div class="notice"><b>Last reading: pending</b>${esc(o.reason)}</div>` : "";
-  const head = o.status === "PAID" ? `Valid, issued ${esc(o.issued)}: the bonus goes to the earner` : `${esc(o.answer || "pending")}${o.issued ? `, issued ${esc(o.issued)}` : ""}: refunded to the sponsor`;
+  const at = Number(o.issued_at) ? when(Number(o.issued_at)) : esc(o.issued);
+  const head = o.status === "PAID" ? `Valid, issued ${at}: the bonus goes to the earner` : `${esc(o.answer || "pending")}${o.issued ? `, issued ${at}` : ""}: refunded to the sponsor`;
   return `<div class="notice"><b>${shown(o)}</b>${head}. ${transfer(o, p)} ${esc(o.reason)}</div>${o.quote ? `<div class="quoted"><small>Consensus: ${esc(o.answer)} · page <span class="mono">${esc(o.page_hash.slice(0, 12))}…</span></small>“${esc(o.quote)}”</div>` : ""}`;
 }
 
@@ -247,6 +248,6 @@ load();
 </script>
 <footer><div class="w">
   <a class="brand" href="#top"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="logo.svg#m"/></svg><span>Cert<em>Pay</em></span></a>
-  <nav><a href="https://github.com/cris-the-dev/genlayer-certpay#readme">Docs</a><a href="https://github.com/cris-the-dev/genlayer-certpay">GitHub</a><a href="https://explorer-bradbury.genlayer.com/address/0x03701cc61919F3da32Bd682fe1D484e2BbEFE32f">Contract</a><a href="https://genlayer.com">Built on GenLayer</a></nav>
+  <nav><a href="https://github.com/cris-the-dev/genlayer-certpay#readme">Docs</a><a href="https://github.com/cris-the-dev/genlayer-certpay">GitHub</a><a href="https://explorer-bradbury.genlayer.com/address/0xAF19313D24a05F5B94CbF701C1047A2F7f07c6C5">Contract</a><a href="https://genlayer.com">Built on GenLayer</a></nav>
 </div></footer>
 </body></html>

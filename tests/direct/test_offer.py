@@ -76,6 +76,46 @@ def test_valid_after_the_deadline_still_pays_if_issued_in_time(cp, direct_vm, di
     tick(direct_vm, 41 * 86_400)
     assert claim(direct_vm, cp, "valid", "2030-02-01") == "PAID" and ledger.paid_to(direct_bob) == BONUS
 
+# Offer 0's deadline is 2030-02-10 10:00:01 UTC (opened 2030-01-01 10:00:01, 40 days).
+DUE_DAY = "2030-02-10"
+
+def test_deadline_day_before_the_cutoff_pays_when_claimed_in_time(cp, direct_vm, direct_bob, ledger):
+    tick(direct_vm, 40 * 86_400 - 60)  # a minute before the deadline: the credential exists, so it predates it
+    assert claim(direct_vm, cp, "valid", DUE_DAY) == "PAID" and ledger.paid_to(direct_bob) == BONUS
+
+@pytest.mark.parametrize(
+    "issued_at, status",
+    [
+        ("2030-02-10T09:30Z", "PAID"),  # before the 10:00 cutoff
+        ("2030-02-10T11:30+01:00", "REFUNDED"),  # 10:30 UTC, after the cutoff
+        ("2030-02-10T16:45Z", "REFUNDED"),  # earned later that same UTC day
+        ("2030-02-10T10:30+01:00", "PAID"),  # 09:30 UTC
+        ("2030-02-10T12:00+01:00", "REFUNDED"),  # 11:00 UTC
+        ("", "REFUNDED"),  # a date alone cannot show it came before the cutoff
+    ],
+)
+def test_deadline_day_after_the_deadline_needs_an_issue_time_before_the_cutoff(issued_at, status, cp, direct_vm, direct_alice, direct_bob, ledger):
+    tick(direct_vm, 41 * 86_400)
+    assert claim(direct_vm, cp, "valid", DUE_DAY, issued_at=issued_at) == status
+    assert ledger.paid_to(direct_bob if status == "PAID" else direct_alice) == BONUS
+    o = cp.get_offer(0)
+    assert o["issued_at"] == (0 if not issued_at else __import__("datetime").datetime.fromisoformat(issued_at.replace("Z", "+00:00")).timestamp())
+    if status == "REFUNDED":
+        assert "deadline" in o["reason"]
+
+@pytest.mark.parametrize("issued_at", ["16:45", "2030-02-10 16:45", "2030-02-10T16:45", "2030-02-09T09:00Z"])
+def test_an_issue_time_without_a_zone_or_off_the_date_is_refused(issued_at, cp, direct_vm):
+    with direct_vm.expect_revert("issue time"):
+        claim(direct_vm, cp, "valid", DUE_DAY, issued_at=issued_at)
+
+def test_validator_checks_the_issue_time(cp, direct_vm):
+    tick(direct_vm, 41 * 86_400)
+    claim(direct_vm, cp, "valid", DUE_DAY, issued_at="2030-02-10T09:30Z")
+    stored = direct_vm._captured_validators[-1][0]
+    assert direct_vm.run_validator() is True
+    assert direct_vm.run_validator(leader_result={**stored, "issued_at": stored["issued_at"] + 3600}) is False
+    assert direct_vm.run_validator(leader_result={**stored, "issued_at": 0}) is False
+
 @pytest.mark.parametrize(
     "answer, issued, quote, msg",
     [

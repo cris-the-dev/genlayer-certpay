@@ -186,13 +186,13 @@ LINE = "Ana Torres holds Certified Cloud Practitioner, issued 2030-01-20, status
 PENDING_PAGE = "<html><body><h1>Credential lookup</h1><p>No record found for Ana Torres.</p></body></html>"
 VALID_PAGE = f"<html><body><h1>Credential verification</h1><p>{LINE}</p></body></html>"
 
-def page(vm, answer="pending", issued="", body=None, status=200, quote=None, reason="The page says so."):
+def page(vm, answer="pending", issued="", body=None, status=200, quote=None, reason="The page says so.", issued_at=""):
     """The verification page, and the LLM's answer, for leader and validators."""
     vm.clear_mocks()
     body = body or (PENDING_PAGE if answer == "pending" else VALID_PAGE)
     q = quote if quote is not None else ("" if answer == "pending" else LINE)
     vm.mock_web(r"issuer\.example/verify", {"status": status, "body": body})
-    vm.mock_llm(LLM, json.dumps({"answer": answer, "issued": issued, "quote": q, "reason": reason}))
+    vm.mock_llm(LLM, json.dumps({"answer": answer, "issued": issued, "issued_at": issued_at, "quote": q, "reason": reason}))
 
 def ts(iso):
     return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())

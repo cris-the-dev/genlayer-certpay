@@ -10,18 +10,31 @@
 // results changes nothing. `SWAP` is a shell command that publishes the issuer's update mid-run: Ana's
 // credential issued today and active, Ben's revoked. Ana's claim pays her bonus with the line naming
 // her quoted and the page pinned; Ben's refunds the sponsor. An unapproved host, a page that already
-// shows a credential (Carl Weiss), a non-owner approving a host and a second claim are refused. Every
-// payout settles DELIVERED.
+// shows a credential (Carl Weiss), a non-owner approving a host and a second claim are refused.
+// Dana Reyes's offer has a deadline minutes after opening; after it passes, the issuer shows her
+// credential valid, dated today but at a time after the deadline: the sponsor is refunded. The issued
+// pages are templates (__DAY__, __TIME__): the run fills them with today's UTC date and times into OUT,
+// and SWAP publishes OUT/<name>.html over <name>.html. Every payout settles DELIVERED.
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createAccount, createClient, MessageType, encodeExternalMessageFeeParams } from "genlayer-js";
 import { testnetBradbury } from "genlayer-js/chains";
 
 const PRICE = 10n ** 14n;
 const EVIDENCE = process.env.EVIDENCE ?? "https://certpay.cristhedev.com/evidence/";
 const HOST = new URL(EVIDENCE).host, ARGS = [new Map([[HOST, "Northgate Cloud Academy credential registry (evidence pages)"]])];
-const ANA = EVIDENCE + "ana-torres.html", BEN = EVIDENCE + "ben-okafor.html", CARL = EVIDENCE + "carl-weiss.html";
+const ANA = EVIDENCE + "ana-torres.html", BEN = EVIDENCE + "ben-okafor.html", CARL = EVIDENCE + "carl-weiss.html", DANA = EVIDENCE + "dana-reyes.html";
+const OUT = process.env.OUT ?? tmpdir() + "/certpay-pages";
+const hm = (t) => new Date(t * 1000).toISOString().slice(11, 16);
+// Fill a template from evidence/ with today's UTC date and `time`, then publish it over `name`.html.
+function publish(name, from, time) {
+  mkdirSync(OUT, { recursive: true });
+  const day = new Date().toISOString().slice(0, 10);
+  writeFileSync(`${OUT}/${name}.html`, readFileSync(new URL(`../../evidence/${from}.html`, import.meta.url), "utf8").replaceAll("__DAY__", day).replaceAll("__TIME__", time));
+  execSync(`${process.env.SWAP} ${OUT}/${name}.html ${name}.html`, { stdio: "inherit" });
+}
 const CERT = "Northgate Certified Cloud Architect";
 const CONSENSUS_MAIN = testnetBradbury.consensusMainContract.address.toLowerCase();
 const T_FINALIZED = "0x24196ec40f90671b7144e716978686b4f3c7d6b00b23da3971ef2b52af27d87f";
@@ -164,6 +177,7 @@ const oid = Number((await read("get_offers", [0, 1])).total);
 const flat = async (url) => (await (await fetch(url, { cache: "no-store" })).text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").toLowerCase();
 const o = (i, ok) => settled("get_offer", [oid + i], ok);
 const due = now() + 30 * 86400;
+check(new Date().getUTCHours() < 21, "far enough from midnight UTC for a same-day deadline");
 
 check(JSON.stringify(await read("get_sources")).includes(HOST), `${HOST} is the approved host`);
 await fails("only the owner approves hosts", c1, "approve a host as a holder", "set_source", ["holder.cristhedev.com", "Holder"]);
@@ -177,7 +191,8 @@ let x = await o(0, (y) => y.reason !== "");
 check(x.status === "OPEN", `still open: ${x.reason}`);
 
 console.log("the issuer publishes the results…");
-execSync(process.env.SWAP, { stdio: "inherit" });
+publish("ana-torres", "ana-torres-issued", hm(now() - 60));
+publish("ben-okafor", "ben-okafor-revoked", "");
 check((await flat(ANA)).includes("status: active") && (await flat(BEN)).includes("revoked"), "Ana issued, Ben revoked");
 const w1 = await ok(c2, "claim Ana's offer: credential valid", "claim", [oid], { payee: a(a1) });
 x = await o(0, (y) => y.status !== "OPEN");
@@ -188,11 +203,21 @@ const r1 = await ok(c1, "claim Ben's offer: credential revoked", "claim", [oid +
 x = await o(1, (y) => y.status !== "OPEN");
 check(x.status === "REFUNDED" && x.answer === "revoked" && (await flat(BEN)).includes(x.quote.toLowerCase()), `REFUNDED to the sponsor: “${x.quote}”`);
 
-const pays = [["bonus", p, a(a1)], ["refund", p, a(a0)]];
+const dDue = now() + 1500; // opening can take minutes on Bradbury
+await ok(c0, `open offer ${oid + 2}: Dana Reyes, deadline ${new Date(dDue * 1000).toISOString()}`, "open_offer", ["Dana Reyes", CERT, DANA, a(a1), dDue], { value: p });
+while (now() < dDue + 120) await new Promise((r) => setTimeout(r, 15000));
+publish("dana-reyes", "dana-reyes-issued", hm(dDue + 120));
+check((await flat(DANA)).includes(hm(dDue + 120)), `Dana's credential shows ${hm(dDue + 120)} UTC, after the deadline ${hm(dDue)}`);
+const r2 = await ok(c2, "claim Dana's offer after the deadline: issued later that same day", "claim", [oid + 2], { payee: a(a0) });
+x = await o(2, (y) => y.status !== "OPEN");
+check(x.status === "REFUNDED" && x.answer === "valid" && Number(x.issued_at) >= dDue, `REFUNDED to the sponsor: ${x.reason}`);
+check((await o(0, (y) => !!y)).issued_at > 0, "Ana's issue time is stored");
+
+const pays = [["bonus", p, a(a1)], ["refund", p, a(a0)], ["refund", p, a(a0)]];
 for (const [i, [kind, amount, to]] of pays.entries()) {
   const q = await settled("get_payout", [pid + i], (y) => !!y?.kind);
   check(q.kind === kind && BigInt(q.amount) === amount && low(q.to) === low(to), `payout ${pid + i}: ${kind} ${amount} to ${to.slice(0, 8)}`);
 }
-for (const [i, t] of [w1, r1].entries()) await settle(pid + i, t, fromBlock, i === 0);
+for (const [i, t] of [w1, r1, r2].entries()) await settle(pid + i, t, fromBlock, i === 0);
 check(BigInt((await read("get_accounting")).unaccounted) === stray, `balance matches what the contract expects to hold (+${stray} from unexecuted or reverted txs)`);
-console.log("contract", address, "offers", oid, oid + 1);
+console.log("contract", address, "offers", oid, oid + 1, oid + 2);
