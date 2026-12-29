@@ -103,6 +103,31 @@ def test_deadline_day_after_the_deadline_needs_an_issue_time_before_the_cutoff(i
     if status == "REFUNDED":
         assert "deadline" in o["reason"]
 
+# Offer 0 opened 2030-01-01 10:00:01 UTC with the page pending.
+OPEN_DAY = "2030-01-01"
+
+@pytest.mark.parametrize(
+    "issued_at, status",
+    [
+        ("2030-01-01T08:15Z", "REFUNDED"),  # earlier that same UTC day, before the offer opened
+        ("2030-01-01T10:00Z", "REFUNDED"),  # 10:00:00, a second before opening
+        ("2030-01-01T10:30+01:00", "REFUNDED"),  # 09:30 UTC, before opening
+        ("2030-01-01T12:00+01:00", "PAID"),  # 11:00 UTC, after opening
+        ("2030-01-01T16:45Z", "PAID"),
+        ("", "PAID"),  # a date alone: the page read pending at opening, so it came after
+    ],
+)
+def test_opening_day_issue_time_must_be_after_the_offer_opened(issued_at, status, cp, direct_vm, direct_alice, direct_bob, ledger):
+    tick(direct_vm, 86_400 // 2)  # claimed before the deadline
+    assert claim(direct_vm, cp, "valid", OPEN_DAY, issued_at=issued_at) == status
+    assert ledger.paid_to(direct_bob if status == "PAID" else direct_alice) == BONUS
+    if status == "REFUNDED":
+        assert "before the offer opened" in cp.get_offer(0)["reason"]
+
+def test_an_issue_time_after_the_deadline_refunds_even_when_claimed_before_it(cp, direct_vm, direct_alice, ledger):
+    tick(direct_vm, 40 * 86_400 - 60)
+    assert claim(direct_vm, cp, "valid", DUE_DAY, issued_at="2030-02-10T11:00Z") == "REFUNDED" and ledger.paid_to(direct_alice) == BONUS
+
 @pytest.mark.parametrize("issued_at", ["16:45", "2030-02-10 16:45", "2030-02-10T16:45", "2030-02-09T09:00Z"])
 def test_an_issue_time_without_a_zone_or_off_the_date_is_refused(issued_at, cp, direct_vm):
     with direct_vm.expect_revert("issue time"):

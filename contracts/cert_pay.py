@@ -472,12 +472,16 @@ class CertPay(gl.contract.Contract):
         earned = r["answer"] == "valid" and window[0] <= r["issued"] <= window[1]
         if r["answer"] == "valid" and not earned:
             r["reason"] = f"issued {r['issued']}, outside the offer's window {window[0]} to {window[1]}"
-        # Before the deadline a valid credential was issued before now, so before the deadline. After it,
-        # a credential dated the deadline's day may have come after the cutoff: only the issuer's time decides.
-        if earned and late and r["issued"] == window[1] and not 0 < r["issued_at"] < int(o.deadline):
+        # The issuer's time, when the page gives one, is compared with the exact opening time and deadline.
+        t, at, due = r["issued_at"], int(o.at), int(o.deadline)
+        if earned and t and not at <= t < due:
             earned = False
-            r["reason"] = (f"issued {_when(r['issued_at'])}, after the deadline {_when(int(o.deadline))}" if r["issued_at"]
-                           else f"issued on the deadline's day {window[1]} with no issue time on the page, so not shown to be before {_when(int(o.deadline))}")
+            r["reason"] = f"issued {_when(t)}, " + (f"before the offer opened {_when(at)}" if t < at else f"after the deadline {_when(due)}")
+        # With a date alone: before the deadline the credential was issued before now, so before the deadline;
+        # after it, one dated the deadline's day may have come after the cutoff.
+        elif earned and not t and late and r["issued"] == window[1]:
+            earned = False
+            r["reason"] = f"issued on the deadline's day {window[1]} with no issue time on the page, so not shown to be before {_when(due)}"
         to, kind = (o.earner, "bonus") if earned else (o.sponsor, "refund")
         o.payout = u256(self._pay(to, int(o.bonus), kind, offer_id))  # pays first: nothing changes if it cannot be sent
         o.status = PAID if earned else REFUNDED

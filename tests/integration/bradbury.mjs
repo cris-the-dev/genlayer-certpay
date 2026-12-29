@@ -14,7 +14,9 @@
 // Dana Reyes's offer has a deadline minutes after opening; after it passes, the issuer shows her
 // credential valid, dated today but at a time after the deadline: the sponsor is refunded. The issued
 // pages are templates (__DAY__, __TIME__): the run fills them with today's UTC date and times into OUT,
-// and SWAP publishes OUT/<name>.html over <name>.html. Every payout settles DELIVERED.
+// and SWAP publishes OUT/<name>.html over <name>.html. Eve Park's offer opens on a pending page; the issuer
+// then shows her credential valid with a time earlier that same UTC day, before the offer opened: a claim
+// before the deadline refunds the sponsor. Every payout settles DELIVERED.
 import { execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,7 +27,7 @@ import { testnetBradbury } from "genlayer-js/chains";
 const PRICE = 10n ** 14n;
 const EVIDENCE = process.env.EVIDENCE ?? "https://certpay.cristhedev.com/evidence/";
 const HOST = new URL(EVIDENCE).host, ARGS = [new Map([[HOST, "Northgate Cloud Academy credential registry (evidence pages)"]])];
-const ANA = EVIDENCE + "ana-torres.html", BEN = EVIDENCE + "ben-okafor.html", CARL = EVIDENCE + "carl-weiss.html", DANA = EVIDENCE + "dana-reyes.html";
+const ANA = EVIDENCE + "ana-torres.html", BEN = EVIDENCE + "ben-okafor.html", CARL = EVIDENCE + "carl-weiss.html", DANA = EVIDENCE + "dana-reyes.html", EVE = EVIDENCE + "eve-park.html";
 const OUT = process.env.OUT ?? tmpdir() + "/certpay-pages";
 const hm = (t) => new Date(t * 1000).toISOString().slice(11, 16);
 // Fill a template from evidence/ with today's UTC date and `time`, then publish it over `name`.html.
@@ -107,8 +109,11 @@ async function tx(c, label, functionName, args, { value = 0n, payee } = {}) {
     // validator accepts): nothing was applied, whatever the leader returned.
     const res = NONE.has(r.resultName) ? r.resultName : r.txExecutionResultName;
     console.log(`${label}: ${hash} ${res}`);
-    if (res !== "FINISHED_WITH_RETURN") stray += value;
-    if ((res !== "NOT_VOTED" && !NONE.has(res)) || i >= 5) return { ...r, txExecutionResultName: res, hash };
+    // Only the attempt that is kept counts: a NOT_VOTED one that is sent again moved nothing.
+    if ((res !== "NOT_VOTED" && !NONE.has(res)) || i >= 5) {
+      if (res !== "FINISHED_WITH_RETURN") stray += value;
+      return { ...r, txExecutionResultName: res, hash };
+    }
   }
 }
 const ok = async (...a) => { const r = await tx(...a); check(r.txExecutionResultName === "FINISHED_WITH_RETURN", `${a[1]} succeeds`); return r; };
@@ -177,7 +182,7 @@ const oid = Number((await read("get_offers", [0, 1])).total);
 const flat = async (url) => (await (await fetch(url, { cache: "no-store" })).text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").toLowerCase();
 const o = (i, ok) => settled("get_offer", [oid + i], ok);
 const due = now() + 30 * 86400;
-check(new Date().getUTCHours() < 21, "far enough from midnight UTC for a same-day deadline");
+check(new Date().getUTCHours() >= 1 && new Date().getUTCHours() < 21, "far enough from midnight UTC for same-day times");
 
 check(JSON.stringify(await read("get_sources")).includes(HOST), `${HOST} is the approved host`);
 await fails("only the owner approves hosts", c1, "approve a host as a holder", "set_source", ["holder.cristhedev.com", "Holder"]);
@@ -213,11 +218,19 @@ x = await o(2, (y) => y.status !== "OPEN");
 check(x.status === "REFUNDED" && x.answer === "valid" && Number(x.issued_at) >= dDue, `REFUNDED to the sponsor: ${x.reason}`);
 check((await o(0, (y) => !!y)).issued_at > 0, "Ana's issue time is stored");
 
-const pays = [["bonus", p, a(a1)], ["refund", p, a(a0)], ["refund", p, a(a0)]];
+const eOpen = await ok(c0, `open offer ${oid + 3}: Eve Park, page pending`, "open_offer", ["Eve Park", CERT, EVE, a(a1), now() + 30 * 86400], { value: p });
+const eAt = Number((await o(3, (y) => !!y?.person)).at);
+publish("eve-park", "eve-park-issued", hm(eAt - 1800));
+check((await flat(EVE)).includes(hm(eAt - 1800)), `Eve's credential shows ${hm(eAt - 1800)} UTC, before the offer opened ${hm(eAt)}`);
+const r3 = await ok(c2, "claim Eve's offer before the deadline: issued earlier that same day, before opening", "claim", [oid + 3], { payee: a(a0) });
+x = await o(3, (y) => y.status !== "OPEN");
+check(x.status === "REFUNDED" && x.answer === "valid" && Number(x.issued_at) < eAt, `REFUNDED to the sponsor: ${x.reason}`);
+
+const pays = [["bonus", p, a(a1)], ["refund", p, a(a0)], ["refund", p, a(a0)], ["refund", p, a(a0)]];
 for (const [i, [kind, amount, to]] of pays.entries()) {
   const q = await settled("get_payout", [pid + i], (y) => !!y?.kind);
   check(q.kind === kind && BigInt(q.amount) === amount && low(q.to) === low(to), `payout ${pid + i}: ${kind} ${amount} to ${to.slice(0, 8)}`);
 }
-for (const [i, t] of [w1, r1, r2].entries()) await settle(pid + i, t, fromBlock, i === 0);
+for (const [i, t] of [w1, r1, r2, r3].entries()) await settle(pid + i, t, fromBlock, i === 0);
 check(BigInt((await read("get_accounting")).unaccounted) === stray, `balance matches what the contract expects to hold (+${stray} from unexecuted or reverted txs)`);
-console.log("contract", address, "offers", oid, oid + 1, oid + 2);
+console.log("contract", address, "offers", oid, oid + 1, oid + 2, oid + 3);
